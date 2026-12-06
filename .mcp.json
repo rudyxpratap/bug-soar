@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "Bitsbee-ops": {
+      "type": "http",
+      "url": "https://api.homingo.co.in/ops/mcp"
+    }
+  }
+}

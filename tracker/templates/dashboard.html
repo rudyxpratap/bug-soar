@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bug-SOAR Dashboard</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        primary: { 500: '#3b82f6', 600: '#2563eb', 700: '#1d4ed8' },
+                        danger: { 500: '#ef4444', 600: '#dc2626' },
+                        warning: { 500: '#f59e0b', 600: '#d97706' },
+                        success: { 500: '#22c55e', 600: '#16a34a' },
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        .badge-new { background: #ef4444; animation: pulse 2s infinite; }
+        .badge-investigating { background: #3b82f6; }
+        .badge-patching { background: #f59e0b; }
+        .badge-verifying { background: #22c55e; }
+        .badge-reverted { background: #6b7280; }
+        .badge-cooldown { background: #8b5cf6; }
+        @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.5; } }
+        .scrollbar-thin::-webkit-scrollbar { width: 6px; height: 6px; }
+        .scrollbar-thin::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 3px; }
+        .drawer-enter { transform: translateX(100%); transition: transform 0.3s ease; }
+        .drawer-open { transform: translateX(0); }
+    </style>
+</head>
+<body class="bg-gray-900 text-gray-100 min-h-screen font-mono text-sm">
+    <!-- Header -->
+    <header class="bg-gray-800 border-b border-gray-700 sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto px-4 py-3 flex items-center justify-between">
+            <h1 class="text-xl font-bold text-primary-500">Bug-SOAR Dashboard</h1>
+            <div class="flex items-center gap-4">
+                <div id="health-indicator" class="flex items-center gap-2 px-3 py-1 rounded-full bg-gray-700">
+                    <span id="health-dot" class="w-2 h-2 rounded-full bg-gray-500"></span>
+                    <span id="health-text" class="text-xs font-medium">Unknown</span>
+                </div>
+                <a href="http://localhost:5678" target="_blank" class="text-xs text-gray-400 hover:text-primary-500 underline">n8n Canvas</a>
+            </div>
+        </div>
+    </header>
+
+    <main class="max-w-7xl mx-auto px-4 py-4">
+        <!-- Metrics Row -->
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+            <div class="bg-gray-800 border border-gray-700 rounded-lg p-4">
+                <div class="text-xs text-gray-500 uppercase tracking-wide">Total Requests</div>
+                <div id="metric-total" class="text-3xl font-bold text-gray-100">-</div>
+            </div>
+            <div class="bg-gray-800 border border-gray-700 rounded-lg p-4">
+                <div class="text-xs text-gray-500 uppercase tracking-wide">Error Count</div>
+                <div id="metric-errors" class="text-3xl font-bold text-danger-500">-</div>
+            </div>
+            <div class="bg-gray-800 border border-gray-700 rounded-lg p-4">
+                <div class="text-xs text-gray-500 uppercase tracking-wide">Error Rate</div>
+                <div id="metric-rate" class="text-3xl font-bold text-warning-500">-</div>
+            </div>
+            <div class="bg-gray-800 border border-gray-700 rounded-lg p-4">
+                <div class="text-xs text-gray-500 uppercase tracking-wide">Avg Latency</div>
+                <div id="metric-latency" class="text-3xl font-bold text-gray-100">-</div>
+            </div>
+        </div>
+
+        <!-- Control Buttons -->
+        <div class="bg-gray-800 border border-gray-700 rounded-lg p-4 mb-6 flex flex-wrap gap-3">
+            <button id="btn-bug1" class="px-4 py-2 bg-danger-600 hover:bg-danger-500 text-white rounded font-medium text-sm transition disabled:opacity-50">Trigger Bug 1 (Null Pricing)</button>
+            <button id="btn-bug2" class="px-4 py-2 bg-warning-600 hover:bg-warning-500 text-white rounded font-medium text-sm transition disabled:opacity-50">Trigger Bug 2 (String Quantity)</button>
+            <button id="btn-bug3" class="px-4 py-2 bg-purple-600 hover:bg-purple-500 text-white rounded font-medium text-sm transition disabled:opacity-50">Trigger Bug 3 (ZeroDivision)</button>
+            <button id="btn-storm" class="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white rounded font-medium text-sm transition disabled:opacity-50">Alert Storm (3x Bug 1)</button>
+            <button id="btn-reset" class="px-4 py-2 bg-gray-600 hover:bg-gray-500 text-white rounded font-medium text-sm transition disabled:opacity-50 ml-auto">Reset Demo</button>
+        </div>
+
+        <!-- 5xx Rate Bar -->
+        <div class="bg-gray-800 border border-gray-700 rounded-lg p-4 mb-6">
+            <div class="flex justify-between text-xs mb-2">
+                <span class="text-gray-400">5xx Error Rate (last 100 requests)</span>
+                <span id="rate-text" class="font-bold text-danger-500">0%</span>
+            </div>
+            <div class="h-3 bg-gray-700 rounded-full overflow-hidden">
+                <div id="rate-bar" class="h-full bg-danger-500 transition-all duration-500" style="width: 0%"></div>
+            </div>
+        </div>
+
+        <!-- Incident Feed -->
+        <div class="bg-gray-800 border border-gray-700 rounded-lg overflow-hidden">
+            <div class="p-4 border-b border-gray-700 flex justify-between items-center">
+                <h2 class="font-medium text-gray-100">Live Incident Feed</h2>
+                <span id="incident-count" class="text-xs text-gray-500">0 incidents</span>
+            </div>
+            <div id="incident-list" class="divide-y divide-gray-700 max-h-96 overflow-y-auto scrollbar-thin">
+                <div id="empty-state" class="p-8 text-center text-gray-500">
+                    No incidents yet. Trigger a bug to see SOAR in action.
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <!-- Incident Detail Drawer -->
+    <div id="drawer-overlay" class="fixed inset-0 bg-black/50 z-40 hidden"></div>
+    <div id="drawer" class="fixed right-0 top-0 h-full w-full md:w-112 bg-gray-800 border-l border-gray-700 z-50 drawer-enter overflow-y-auto scrollbar-thin">
+        <div class="p-4 border-b border-gray-700 flex justify-between items-center sticky top-0 bg-gray-800">
+            <h3 class="font-medium">Incident Details</h3>
+            <button id="drawer-close" class="text-gray-400 hover:text-gray-100 text-xl">&times;</button>
+        </div>
+        <div id="drawer-content" class="p-4 space-y-4">
+            <!-- Content loaded dynamically -->
+        </div>
+    </div>
+
+    <script>
+        // State
+        let incidents = [];
+        let selectedIncident = null;
+        let pollInterval = null;
+
+        // DOM Elements
+        const elements = {
+            healthDot: document.getElementById('health-dot'),
+            healthText: document.getElementById('health-text'),
+            metricTotal: document.getElementById('metric-total'),
+            metricErrors: document.getElementById('metric-errors'),
+            metricRate: document.getElementById('metric-rate'),
+            metricLatency: document.getElementById('metric-latency'),
+            rateBar: document.getElementById('rate-bar'),
+            rateText: document.getElementById('rate-text'),
+            incidentList: document.getElementById('incident-list'),
+            incidentCount: document.getElementById('incident-count'),
+            emptyState: document.getElementById('empty-state'),
+            drawer: document.getElementById('drawer'),
+            drawerOverlay: document.getElementById('drawer-overlay'),
+            drawerContent: document.getElementById('drawer-content'),
+        };
+
+        // Buttons
+        const buttons = {
+            bug1: document.getElementById('btn-bug1'),
+            bug2: document.getElementById('btn-bug2'),
+            bug3: document.getElementById('btn-bug3'),
+            storm: document.getElementById('btn-storm'),
+            reset: document.getElementById('btn-reset'),
+            drawerClose: document.getElementById('drawer-close'),
+        };
+
+        // Utility
+        const api = async (path, options = {}) => {
+            const res = await fetch(path, {
+                headers: { 'Content-Type': 'application/json', ...options.headers },
+                ...options
+            });
+            if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+            return res.json();
+        };
+
+        const setLoading = (btn, loading) => {
+            btn.disabled = loading;
+            btn.style.opacity = loading ? '0.6' : '1';
+        };
+
+        // Badge colors
+        const statusBadges = {
+            'NEW': 'badge-new',
+            'INVESTIGATING': 'badge-investigating',
+            'PATCHING': 'badge-patching',
+            'VERIFYING': 'badge-verifying',
+            'REVERTED': 'badge-reverted',
+            'COOLDOWN': 'badge-cooldown',
+        };
+
+        const statusLabels = {
+            'NEW': 'New',
+            'INVESTIGATING': 'Investigating',
+            'PATCHING': 'Patching',
+            'VERIFYING': 'Verifying',
+            'REVERTED': 'Reverted',
+            'COOLDOWN': 'Cooldown',
+        };
+
+        // Render incident row
+        function renderIncidentRow(inc) {
+            const badgeClass = statusBadges[inc.status] || 'bg-gray-600';
+            const created = new Date(inc.created_at).toLocaleTimeString();
+            const playbook = inc.playbook ? `<span class="text-xs text-gray-400 ml-2">[${inc.playbook}]</span>` : '';
+            return `
+                <div class="p-4 hover:bg-gray-750 cursor-pointer border-l-4 border-transparent hover:border-primary-500 transition"
+                     data-incident-id="${inc.id}">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-2">
+                            <span class="px-2 py-0.5 text-xs font-medium rounded ${badgeClass}">${statusLabels[inc.status] || inc.status}</span>
+                            <span class="text-xs text-gray-500 font-mono">${inc.endpoint}</span>
+                            ${playbook}
+                        </div>
+                        <div class="text-right">
+                            <div class="text-xs text-gray-400">${created}</div>
+                            <div class="text-xs text-gray-500">hits: ${inc.hit_count}</div>
+                        </div>
+                    </div>
+                    <div class="mt-2 text-xs text-gray-500 font-mono truncate">${inc.fingerprint}</div>
+                </div>
+            `;
+        }
+
+        // Fetch and render metrics
+        async function fetchMetrics() {
+            try {
+                const data = await api('/api/dashboard/metrics');
+                elements.metricTotal.textContent = data.total_requests.toLocaleString();
+                elements.metricErrors.textContent = data.error_count.toLocaleString();
+                elements.metricRate.textContent = `${data.error_rate_percent.toFixed(1)}%`;
+                elements.metricLatency.textContent = `${data.avg_latency_ms.toFixed(0)}ms`;
+
+                // Health indicator
+                const healthy = data.victim_app_health === 'healthy';
+                elements.healthDot.className = `w-2 h-2 rounded-full ${healthy ? 'bg-success-500' : 'bg-danger-500'}`;
+                elements.healthText.textContent = healthy ? 'Healthy' : 'Degraded';
+
+                // 5xx rate bar
+                const rate = data.error_rate_percent;
+                elements.rateBar.style.width = `${Math.min(rate, 100)}%`;
+                elements.rateText.textContent = `${rate.toFixed(1)}%`;
+                elements.rateBar.className = `h-full transition-all duration-500 ${
+                    rate > 10 ? 'bg-danger-500' : rate > 5 ? 'bg-warning-500' : 'bg-success-500'
+                }`;
+
+                // Incidents
+                renderIncidents(data.recent_incidents);
+            } catch (e) {
+                console.error('Metrics fetch failed:', e);
+                elements.healthDot.className = 'w-2 h-2 rounded-full bg-gray-500';
+                elements.healthText.textContent = 'Error';
+            }
+        }
+
+        // Render incident list
+        function renderIncidents(list) {
+            incidents = list;
+            if (list.length === 0) {
+                elements.incidentList.innerHTML = '';
+                elements.emptyState.style.display = 'block';
+                elements.incidentCount.textContent = '0 incidents';
+                return;
+            }
+            elements.emptyState.style.display = 'none';
+            elements.incidentList.innerHTML = list.map(renderIncidentRow).join('');
+            elements.incidentCount.textContent = `${list.length} incident${list.length !== 1 ? 's' : ''}`;
+
+            // Add click handlers
+            elements.incidentList.querySelectorAll('[data-incident-id]').forEach(el => {
+                el.addEventListener('click', () => openDrawer(el.dataset.incidentId));
+            });
+        }
+
+        // Open incident drawer
+        async function openDrawer(incidentId) {
+            selectedIncident = incidentId;
+            elements.drawer.classList.add('drawer-open');
+            elements.drawer.classList.remove('drawer-enter');
+            elements.drawerOverlay.classList.remove('hidden');
+            elements.drawerContent.innerHTML = '<div class="text-center text-gray-500 py-8">Loading...</div>';
+
+            try {
+                const data = await api(`/api/soar/incidents/${incidentId}`);
+                const inc = data.incident;
+                const events = data.events;
+
+                elements.drawerContent.innerHTML = `
+                    <div class="space-y-4">
+                        <div class="flex items-center gap-2">
+                            <span class="px-2 py-0.5 text-xs font-medium rounded ${statusBadges[inc.status] || 'bg-gray-600'}">${statusLabels[inc.status] || inc.status}</span>
+                            <span class="text-xs text-gray-400 font-mono">${inc.fingerprint}</span>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-2 text-xs">
+                            <div><span class="text-gray-500">Service:</span> <span class="font-mono">${inc.service}</span></div>
+                            <div><span class="text-gray-500">Endpoint:</span> <span class="font-mono">${inc.method} ${inc.endpoint}</span></div>
+                            <div><span class="text-gray-500">Hits:</span> <span>${inc.hit_count}</span></div>
+                            <div><span class="text-gray-500">Playbook:</span> <span class="${inc.playbook ? 'text-primary-500' : 'text-gray-500'}">${inc.playbook || '—'}</span></div>
+                            <div class="col-span-2"><span class="text-gray-500">Created:</span> <span>${new Date(inc.created_at).toLocaleString()}</span></div>
+                            <div class="col-span-2"><span class="text-gray-500">Updated:</span> <span>${new Date(inc.updated_at).toLocaleString()}</span></div>
+                        </div>
+
+                        <details class="border-t border-gray-700 pt-4">
+                            <summary class="text-xs font-medium text-gray-400 cursor-pointer">Payload</summary>
+                            <pre class="mt-2 text-xs bg-gray-900 p-3 rounded overflow-auto max-h-40">${JSON.stringify(inc.payload_json, null, 2)}</pre>
+                        </details>
+
+                        <details class="border-t border-gray-700 pt-4">
+                            <summary class="text-xs font-medium text-gray-400 cursor-pointer">Stack Trace</summary>
+                            <pre class="mt-2 text-xs bg-gray-900 p-3 rounded overflow-auto max-h-40 text-danger-500">${inc.stack_trace}</pre>
+                        </details>
+
+                        ${inc.root_cause ? `
+                        <div class="border-t border-gray-700 pt-4">
+                            <div class="text-xs font-medium text-gray-400">Root Cause</div>
+                            <p class="mt-1 text-sm text-gray-300">${inc.root_cause}</p>
+                        </div>` : ''}
+
+                        ${inc.proposed_fix ? `
+                        <div class="border-t border-gray-700 pt-4">
+                            <div class="text-xs font-medium text-gray-400">Proposed Fix</div>
+                            <p class="mt-1 text-sm text-gray-300">${inc.proposed_fix}</p>
+                        </div>` : ''}
+
+                        ${inc.git_diff ? `
+                        <details class="border-t border-gray-700 pt-4">
+                            <summary class="text-xs font-medium text-gray-400 cursor-pointer">Git Diff</summary>
+                            <pre class="mt-2 text-xs bg-gray-900 p-3 rounded overflow-auto max-h-60">${inc.git_diff}</pre>
+                        </details>` : ''}
+
+                        ${inc.verification_proof ? `
+                        <div class="border-t border-gray-700 pt-4">
+                            <div class="text-xs font-medium text-gray-400">Verification Proof</div>
+                            <pre class="mt-1 text-xs bg-gray-900 p-3 rounded overflow-auto max-h-40 text-success-500">${inc.verification_proof}</pre>
+                        </div>` : ''}
+
+                        <div class="border-t border-gray-700 pt-4">
+                            <div class="text-xs font-medium text-gray-400 mb-2">Audit Timeline</div>
+                            <div class="space-y-2 max-h-40 overflow-y-auto">
+                                ${events.map(e => `
+                                    <div class="text-xs flex gap-2">
+                                        <span class="text-gray-500 font-mono whitespace-nowrap">${new Date(e.created_at).toLocaleTimeString()}</span>
+                                        <span class="px-1.5 py-0.5 text-xs font-medium rounded bg-gray-700 text-primary-500">${e.event_type}</span>
+                                        <span class="text-gray-400">${JSON.stringify(e.details_json || {})}</span>
+                                    </div>
+                                `).join('') || '<span class="text-gray-500">No events</span>'}
+                            </div>
+                        </div>
+
+                        ${inc.status === 'NEW' || inc.status === 'INVESTIGATING' || inc.status === 'PATCHING' ? `
+                        <div class="border-t border-gray-700 pt-4 flex gap-2">
+                            <button onclick="revertIncident('${inc.id}')" class="flex-1 px-3 py-2 bg-danger-600 hover:bg-danger-500 text-white rounded text-sm transition">Revert & Restart</button>
+                        </div>` : ''}
+                    </div>
+                `;
+            } catch (e) {
+                elements.drawerContent.innerHTML = `<div class="text-danger-500 text-center py-8">Failed to load: ${e.message}</div>`;
+            }
+        }
+
+        // Close drawer
+        function closeDrawer() {
+            elements.drawer.classList.remove('drawer-open');
+            elements.drawer.classList.add('drawer-enter');
+            elements.drawerOverlay.classList.add('hidden');
+            selectedIncident = null;
+        }
+
+        // Revert incident
+        async function revertIncident(incidentId) {
+            if (!confirm('Revert last commit and restart victim_app?')) return;
+            try {
+                const res = await api(`/api/soar/incidents/${incidentId}/revert`, { method: 'POST' });
+                alert(res.reverted ? 'Reverted successfully!' : `Revert failed: ${res.status}`);
+                closeDrawer();
+                await fetchMetrics();
+            } catch (e) {
+                alert('Revert failed: ' + e.message);
+            }
+        }
+
+        // Button handlers
+        buttons.bug1.addEventListener('click', () => triggerBug(1));
+        buttons.bug2.addEventListener('click', () => triggerBug(2));
+        buttons.bug3.addEventListener('click', () => triggerBug(3));
+        buttons.storm.addEventListener('click', triggerStorm);
+        buttons.reset.addEventListener('click', triggerReset);
+        buttons.drawerClose.addEventListener('click', closeDrawer);
+        elements.drawerOverlay.addEventListener('click', closeDrawer);
+
+        async function triggerBug(id) {
+            setLoading(buttons[`bug${id}`], true);
+            try {
+                await api(`/api/trigger-bug/${id}`, { method: 'POST' });
+                await fetchMetrics();
+            } catch (e) {
+                alert('Trigger failed: ' + e.message);
+            } finally {
+                setLoading(buttons[`bug${id}`], false);
+            }
+        }
+
+        async function triggerStorm() {
+            setLoading(buttons.storm, true);
+            try {
+                await api('/api/trigger-alert-storm', { method: 'POST' });
+                await fetchMetrics();
+            } catch (e) {
+                alert('Storm failed: ' + e.message);
+            } finally {
+                setLoading(buttons.storm, false);
+            }
+        }
+
+        async function triggerReset() {
+            if (!confirm('Reset demo? This will restore victim_app to demo-baseline, clear DB, and restart.')) return;
+            setLoading(buttons.reset, true);
+            try {
+                const res = await api('/api/reset', { method: 'POST' });
+                alert(res.success ? 'Reset complete!' : 'Reset failed: ' + res.message);
+                await fetchMetrics();
+            } catch (e) {
+                alert('Reset failed: ' + e.message);
+            } finally {
+                setLoading(buttons.reset, false);
+            }
+        }
+
+        // Polling
+        function startPolling() {
+            fetchMetrics(); // Initial fetch
+            pollInterval = setInterval(fetchMetrics, 2000);
+        }
+
+        function stopPolling() {
+            if (pollInterval) clearInterval(pollInterval);
+        }
+
+        // Start
+        startPolling();
+
+        // Cleanup on unload
+        window.addEventListener('beforeunload', stopPolling);
+    </script>
+</body>
+</html>

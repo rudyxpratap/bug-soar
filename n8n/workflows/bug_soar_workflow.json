@@ -1,0 +1,278 @@
+{
+  "name": "Bug-SOAR Orchestrator",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "bug-soar-error",
+        "options": {}
+      },
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300],
+      "webhookId": "bug-soar-webhook"
+    },
+    {
+      "parameters": {
+        "functionCode": "/* Fingerprint & PII Scrubber */\nconst raw = $json;\n\n// Compute fingerprint\nlet fileLine = 'unknown';\nif (raw.stack_trace) {\n  for (const line of raw.stack_trace.split('\\n')) {\n    if (line.includes('File \"') && line.includes('line')) {\n      const parts = line.trim().split(',');\n      if (parts.length >= 2) {\n        const filePart = parts[0].replace('File \"', '').replace('\"', '');\n        const linePart = parts[1].trim().replace('line ', '');\n        fileLine = filePart + ':' + linePart;\n      }\n      break;\n    }\n  }\n}\nconst fingerprintRaw = raw.service + '|' + raw.endpoint + '|' + raw.exception_type + '|' + fileLine;\nconst fingerprint = require('crypto').createHash('sha256').update(fingerprintRaw).digest('hex').substring(0, 32);\n\n// PII Scrubbing\nconst scrubbed = { ...raw };\nif (scrubbed.headers) {\n  const h = { ...scrubbed.headers };\n  delete h.authorization;\n  delete h.cookie;\n  delete h['x-api-key'];\n  scrubbed.headers = h;\n}\nif (scrubbed.payload) {\n  const p = JSON.parse(JSON.stringify(scrubbed.payload));\n  const scrubObj = (obj) => {\n    for (const key of Object.keys(obj)) {\n      const lk = key.toLowerCase();\n      if (lk.includes('token') || lk.includes('password') || lk.includes('secret') ||\n          lk.includes('api_key') || lk.includes('apikey') || lk.includes('email') ||\n          lk.includes('credit') || lk.includes('card') || lk.includes('ssn')) {\n        obj[key] = '[REDACTED]';\n      } else if (typeof obj[key] === 'object' && obj[key] !== null) {\n        scrubObj(obj[key]);\n      }\n    }\n  };\n  scrubObj(p);\n  scrubbed.payload = p;\n}\n\nreturn {\n  fingerprint,\n  service: raw.service,\n  endpoint: raw.endpoint,\n  method: raw.method,\n  payload: scrubbed.payload || {},\n  stack_trace: raw.stack_trace || '',\n  exception_type: raw.exception_type || 'UnknownError',\n  metrics_snapshot: raw.metrics_snapshot || {}\n};"
+      },
+      "name": "Fingerprint & PII Scrub",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json[\"fingerprint\"] }}",
+        "method": "GET",
+        "options": {
+          "baseUrl": "http://localhost:8000/api/soar/cooldown/"
+        }
+      },
+      "name": "Check Cooldown",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json[\"in_cooldown\"] }}",
+              "operation": "equal",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "In Cooldown?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/api/soar/incidents",
+        "options": {},
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "fingerprint",
+              "value": "={{ $json[\"fingerprint\"] }}"
+            },
+            {
+              "name": "service",
+              "value": "={{ $json[\"service\"] }}"
+            },
+            {
+              "name": "endpoint",
+              "value": "={{ $json[\"endpoint\"] }}"
+            },
+            {
+              "name": "method",
+              "value": "={{ $json[\"method\"] }}"
+            },
+            {
+              "name": "payload_json",
+              "value": "={{ JSON.stringify($json[\"payload\"]) }}"
+            },
+            {
+              "name": "stack_trace",
+              "value": "={{ $json[\"stack_trace\"] }}"
+            },
+            {
+              "name": "cooldown_seconds",
+              "value": 60
+            }
+          ]
+        }
+      },
+      "name": "Create Incident",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/api/soar/incidents/={{ $node[\"Check Cooldown\"].json[\"incident_id\"] }}/hit",
+        "options": {}
+      },
+      "name": "Hit Incident",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1050, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8002/agent/run",
+        "options": {},
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "incident_id",
+              "value": "={{ $node[\"Create Incident\"].json[\"incident_id\"] }}"
+            },
+            {
+              "name": "max_turns",
+              "value": 15
+            }
+          ]
+        }
+      },
+      "name": "Trigger SOAR Agent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1250, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json[\"success\"] }}",
+              "operation": "equal",
+              "value2": "true"
+            }
+          ]
+        }
+      },
+      "name": "Agent Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1450, 400]
+    },
+    {
+      "parameters": {
+        "amount": 5,
+        "unit": "seconds"
+      },
+      "name": "Wait Soak",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "http://localhost:8001/metrics",
+        "options": {}
+      },
+      "name": "Poll Metrics",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1850, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json[\"error_rate_percent\"] }}",
+              "operation": "larger",
+              "value2": 10
+            }
+          ]
+        }
+      },
+      "name": "Error Rate Elevated?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2050, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/api/soar/incidents/={{ $node[\"Create Incident\"].json[\"incident_id\"] }}/revert",
+        "options": {}
+      },
+      "name": "Revert Incident",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [2250, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:8000/api/soar/incidents/={{ $node[\"Create Incident\"].json[\"incident_id\"] }}/event",
+        "options": {},
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "event_type",
+              "value": "N8N_SOAK_VERIFIED"
+            },
+            {
+              "name": "details_json",
+              "value": "{}"
+            }
+          ]
+        }
+      },
+      "name": "Log Soak Verified",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [2250, 400]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Log deduplication event\nreturn [{ json: { deduped: true, incident_id: $node['Check Cooldown'].json.incident_id } }];"
+      },
+      "name": "Log Deduplication",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 100]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{ "node": "Fingerprint & PII Scrub", "type": "main", "index": 0 }]]
+    },
+    "Fingerprint & PII Scrub": {
+      "main": [[{ "node": "Check Cooldown", "type": "main", "index": 0 }]]
+    },
+    "Check Cooldown": {
+      "main": [[{ "node": "In Cooldown?", "type": "main", "index": 0 }]]
+    },
+    "In Cooldown?": {
+      "main": [
+        [{ "node": "Hit Incident", "type": "main", "index": 0 }],
+        [{ "node": "Create Incident", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hit Incident": {
+      "main": [[{ "node": "Log Deduplication", "type": "main", "index": 0 }]]
+    },
+    "Create Incident": {
+      "main": [[{ "node": "Trigger SOAR Agent", "type": "main", "index": 0 }]]
+    },
+    "Trigger SOAR Agent": {
+      "main": [[{ "node": "Agent Success?", "type": "main", "index": 0 }]]
+    },
+    "Agent Success?": {
+      "main": [
+        [{ "node": "Wait Soak", "type": "main", "index": 0 }],
+        []
+      ]
+    },
+    "Wait Soak": {
+      "main": [[{ "node": "Poll Metrics", "type": "main", "index": 0 }]]
+    },
+    "Poll Metrics": {
+      "main": [[{ "node": "Error Rate Elevated?", "type": "main", "index": 0 }]]
+    },
+    "Error Rate Elevated?": {
+      "main": [
+        [{ "node": "Revert Incident", "type": "main", "index": 0 }],
+        [{ "node": "Log Soak Verified", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "id": "1"
+}

@@ -1,0 +1,42 @@
+# SOAR Autonomous Guardrail Policy
+version: "1.0.0"
+
+# Guardrail limits
+max_retries: 3
+cooldown_seconds: 60
+auto_revert_on_failure: true
+require_soak_test: true
+soak_duration_seconds: 30
+
+# Endpoints where auto-patching and auto-revert are disabled (protected)
+protected_endpoints:
+  - "/payments/charge"
+
+# Allowed exception types for auto-remediation
+allowed_exceptions:
+  - "TypeError"
+  - "KeyError"
+  - "ValueError"
+  - "ZeroDivisionError"
+
+# Prohibited actions
+prohibited_actions:
+  - "rm -rf"
+  - "drop database"
+  - "git push --force"
+
+# MCP tool policy (for mcp_server/policy.py)
+allowed_playbooks:
+  - "NULL_GUARD"
+  - "TYPE_DRIFT"
+max_files_changed: 2
+max_diff_lines: 25
+require_regression_test: true
+protected_paths:
+  - "payments/**"
+  - "auth/**"
+  - "config/**"
+  - "soar_policy.yaml"
+cooldown_seconds: 60
+soak_seconds: 5
+auto_revert_on_failed_verify: true
